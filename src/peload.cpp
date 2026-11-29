@@ -638,6 +638,103 @@ static void do_relocations(pe_image* img, IMAGE_NT_HEADERS* nt_header) {
     } while (true);
 }
 
+static void apply_function_overrides(pe_image* img, IMAGE_NT_HEADERS* nt_header) {
+    if (nt_header->OptionalHeader32.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return;
+
+    if (nt_header->OptionalHeader64.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG ||
+        nt_header->OptionalHeader64.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].VirtualAddress == 0 ||
+        nt_header->OptionalHeader64.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].Size < sizeof(uint32_t))
+        return;
+
+    uint8_t* base = (uint8_t*)img->pub.Data;
+    uint32_t lc_rva = nt_header->OptionalHeader64.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].VirtualAddress;
+    uint8_t* config = base + lc_rva;
+    uint32_t lc_size = *(uint32_t*)config;
+
+    if (lc_size < 0xe6)
+        return;
+
+    uint32_t dvrt_off = *(uint32_t*)(config + 0xe0);
+    uint16_t dvrt_sec = *(uint16_t*)(config + 0xe4);
+
+    if (dvrt_sec == 0 || dvrt_sec > nt_header->FileHeader.NumberOfSections)
+        return;
+
+    IMAGE_SECTION_HEADER* sections = (IMAGE_SECTION_HEADER*)((uint8_t*)&nt_header->OptionalHeader32 + nt_header->FileHeader.SizeOfOptionalHeader);
+    uint8_t* dvrt = base + sections[dvrt_sec - 1].VirtualAddress + dvrt_off;
+
+    uint32_t version = *(uint32_t*)dvrt;
+    uint32_t table_size = *(uint32_t*)(dvrt + 4);
+    if (version != 1 || table_size < 12)
+        return;
+
+    uint8_t* pos = dvrt + 8;
+    uint8_t* end = dvrt + 8 + table_size;
+
+    while (pos + 12 <= end) {
+        uint64_t symbol;
+        memcpy(&symbol, pos, sizeof(symbol));
+        uint32_t base_reloc_size = *(uint32_t*)(pos + 8);
+
+        if (pos + 12 + base_reloc_size > end)
+            break;
+
+        if (symbol == 7 && base_reloc_size >= 4) { // IMAGE_DYNAMIC_RELOCATION_FUNCTION_OVERRIDE
+            uint32_t func_override_size = *(uint32_t*)(pos + 12);
+            uint8_t* fpos = pos + 16;
+            uint8_t* fstop = fpos + func_override_size;
+            if (fstop > pos + 12 + base_reloc_size)
+                fstop = pos + 12 + base_reloc_size;
+
+            while (fpos + 16 <= fstop) {
+                uint32_t orig_rva = *(uint32_t*)(fpos + 0);
+                uint32_t rva_size = *(uint32_t*)(fpos + 8);
+                uint32_t reloc_size = *(uint32_t*)(fpos + 12);
+
+                if (fpos + 16 + rva_size + reloc_size > fstop)
+                    break;
+
+                // Apply unconditional single-target overrides (e.g. RtlFunctionOverrideSelfTest)
+                if (rva_size == 4 && reloc_size >= 8) {
+                    uint32_t target_rva = *(uint32_t*)(fpos + 16);
+                    int32_t delta = (int32_t)(target_rva - orig_rva);
+                    uint8_t* rp = fpos + 16 + rva_size;
+                    uint8_t* rstop = rp + reloc_size;
+
+                    while (rp + 8 <= rstop) {
+                        uint32_t page_rva = *(uint32_t*)(rp + 0);
+                        uint32_t blk_size = *(uint32_t*)(rp + 4);
+                        if (blk_size < 8 || rp + blk_size > rstop)
+                            break;
+
+                        for (uint32_t k = 8; k + 2 <= blk_size; k += 2) {
+                            uint16_t entry = *(uint16_t*)(rp + k);
+                            if (entry == 0)
+                                continue;
+                            uint16_t type = entry >> 12;
+                            uint16_t off = entry & 0xfff;
+                            if (type == 1) { // IMAGE_REL_BASED_REL32 (Function Override)
+                                int32_t* p32 = (int32_t*)(base + page_rva + off);
+                                *p32 += delta;
+                            } else if (type == 10) { // IMAGE_REL_BASED_DIR64
+                                uint64_t* p64 = (uint64_t*)(base + page_rva + off);
+                                *p64 += (int64_t)delta;
+                            }
+                        }
+
+                        rp += blk_size;
+                    }
+                }
+
+                fpos += 16 + rva_size + reloc_size;
+            }
+        }
+
+        pos += 12 + base_reloc_size;
+    }
+}
+
 static void randomize_security_cookie(pe_image* img, IMAGE_NT_HEADERS* nt_header) {
     uint32_t size;
 
@@ -1194,6 +1291,8 @@ static EFI_STATUS EFIAPI Load(EFI_FILE_HANDLE File, void* VirtualAddress, EFI_PE
     do_relocations(img, nt_header);
 
     randomize_security_cookie(img, nt_header);
+
+    apply_function_overrides(img, nt_header);
 
     bs->FreePages((EFI_PHYSICAL_ADDRESS)(uintptr_t)data, pages);
 

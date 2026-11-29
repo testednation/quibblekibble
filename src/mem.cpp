@@ -534,6 +534,7 @@ static EFI_STATUS setup_memory_descriptor_list(LIST_ENTRY* mappings, LIST_ENTRY&
         mapping* m = _CR(le, mapping, list_entry);
         MEMORY_ALLOCATION_DESCRIPTOR* mad = (MEMORY_ALLOCATION_DESCRIPTOR*)data;
 
+        memset(mad, 0, sizeof(MEMORY_ALLOCATION_DESCRIPTOR));
         mad->MemoryType = m->type;
         mad->BasePage = (uintptr_t)m->pa / EFI_PAGE_SIZE;
         mad->PageCount = m->pages;
@@ -607,8 +608,8 @@ static EFI_STATUS allocate_mdl(EFI_BOOT_SERVICES* bs, LIST_ENTRY* mappings, void
         le = le->Flink;
     }
 
-    // add one for list itself
-    num_entries++;
+    // add headroom for list itself plus any page tables allocated by map_memory
+    num_entries += 16;
 
     // allocate pages for list
     pages = page_count(num_entries * sizeof(MEMORY_ALLOCATION_DESCRIPTOR));

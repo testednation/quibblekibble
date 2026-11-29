@@ -74,9 +74,11 @@ typedef struct {
 #ifdef __x86_64__
         LOADER_PARAMETER_EXTENSION_WIN11 extension_win11;
         LOADER_PARAMETER_EXTENSION_WIN11_22H2 extension_win11_22h2;
+        LOADER_PARAMETER_EXTENSION_WIN2025 extension_win2025;
 #endif
     };
 
+    uint8_t extension_slack[256];
     char strings[1024];
     NLS_DATA_BLOCK nls;
     ARC_DISK_INFORMATION arc_disk_information;
@@ -90,6 +92,33 @@ typedef struct {
         BOOT_GRAPHICS_CONTEXT_V3 bgc_v3;
         BOOT_GRAPHICS_CONTEXT_V4 bgc_v4;
     };
+
+    struct {
+        LIST_ENTRY ListEntry;
+        uint64_t Reserved1;
+        uint32_t Flags;
+        uint8_t Reserved2[0x4c];
+        void* DirtyBuffer;
+        uint32_t DirtySize;
+        uint32_t Pad1;
+        void* UnreconciledBuffer;
+        uint32_t UnreconciledSize;
+        uint32_t Pad2;
+    } system_hive_entry;
+
+    uint8_t system_hive_bitmap[0x4000];
+
+    struct {
+        uint32_t LayerType;
+        uint32_t Flags;
+        uint8_t Data[0x80];
+    } root_boot_layer;
+
+    struct {
+        uint32_t CodeIntegrityOptions;
+        uint32_t Flags; // bit 1 = IsWinPE
+        uint8_t Rest[0x88];
+    } ci_extension;
 } loader_store;
 
 typedef struct _command_line {
@@ -340,7 +369,9 @@ static EFI_STATUS initialize_loader_block(EFI_BOOT_SERVICES* bs, loader_store* s
         loader_block.KernelStackSize = KERNEL_STACK_SIZE * EFI_PAGE_SIZE;
 
     if constexpr (requires { T::OsLoaderSecurityVersion; }) {
-        if (build >= WIN10_BUILD_1511)
+        if (build >= 28000)
+            loader_block.OsLoaderSecurityVersion = 2;
+        else if (build >= WIN10_BUILD_1511)
             loader_block.OsLoaderSecurityVersion = 1;
     }
 
@@ -360,11 +391,19 @@ static EFI_STATUS initialize_loader_block(EFI_BOOT_SERVICES* bs, loader_store* s
     InitializeListHead(&loader_block.ArcDiskInformation->DiskSignatureListHead);
 
     str = store->strings;
-    strcpy(str, arc_name);
+    if (!strncmp(arc_name, "udf(", 4)) {
+        strcpy(str, "cdrom(0)");
+    } else {
+        strcpy(str, arc_name);
+    }
     loader_block.ArcBootDeviceName = str;
 
     str = &str[strlen(str) + 1];
-    strcpy(str, arc_name);
+    if (!strncmp(arc_name, "udf(", 4)) {
+        strcpy(str, "cdrom(0)");
+    } else {
+        strcpy(str, arc_name);
+    }
     loader_block.ArcHalDeviceName = str;
 
     str = &str[strlen(str) + 1];
@@ -428,7 +467,8 @@ using extension_block_variant = std::variant<LOADER_PARAMETER_EXTENSION_WS03*,
                                              LOADER_PARAMETER_EXTENSION_WIN10_21H1*
 #ifdef __x86_64__
                                              , LOADER_PARAMETER_EXTENSION_WIN11*,
-                                             LOADER_PARAMETER_EXTENSION_WIN11_22H2*
+                                             LOADER_PARAMETER_EXTENSION_WIN11_22H2*,
+                                             LOADER_PARAMETER_EXTENSION_WIN2025*
 #endif
 >;
 
@@ -450,7 +490,9 @@ static std::optional<extension_block_variant> find_extension_block(loader_store*
         return &store->extension_win81;
     else if (version == _WIN32_WINNT_WIN10) {
 #ifdef __x86_64__
-        if (build >= 22621)
+        if (build >= 26100)
+            return &store->extension_win2025;
+        else if (build >= 22621)
             return &store->extension_win11_22h2;
         else if (build >= 22000)
             return &store->extension_win11;
@@ -528,7 +570,9 @@ static EFI_STATUS initialize_extension_block(loader_store* store, T& extblock, u
     }
 
     if constexpr (requires { T::MajorRelease; }) {
-        if (build >= 26100)
+        if (build >= 28000)
+            extblock.MajorRelease = 0x0a000012;
+        else if (build >= 26100)
             extblock.MajorRelease = NTDDI_WIN11_GA;
         else if (build >= 22621)
             extblock.MajorRelease = NTDDI_WIN11_NI;
@@ -551,8 +595,18 @@ static EFI_STATUS initialize_extension_block(loader_store* store, T& extblock, u
             extblock.MajorRelease = NTDDI_WIN10_RS1;
     }
 
+    if constexpr (requires { T::RetpolineReserveSize; }) {
+        if (build >= 26100)
+            extblock.RetpolineReserveSize = 0x2000;
+    }
+
+    if constexpr (requires { T::padding15; }) {
+        if (build >= 26100)
+            extblock.padding15 = 0x14000;
+    }
+
     InitializeListHead(&extblock.FirmwareDescriptorListHead);
-    extblock.AcpiTable = (void*)1; // FIXME - this is what freeldr does - it doesn't seem right...
+    extblock.AcpiTable = NULL;
 
     if constexpr (requires { T::BootApplicationPersistentData; }) {
         InitializeListHead(&extblock.BootApplicationPersistentData);
@@ -560,6 +614,10 @@ static EFI_STATUS initialize_extension_block(loader_store* store, T& extblock, u
 
     if constexpr (requires { T::AttachedHives; }) {
         InitializeListHead(&extblock.AttachedHives);
+        if (build >= 28000) {
+            store->system_hive_entry.Flags = 1;
+            InsertTailList(&extblock.AttachedHives, &store->system_hive_entry.ListEntry);
+        }
     }
 
     if constexpr (requires { T::HalExtensionModuleList; }) {
@@ -743,8 +801,20 @@ static void fix_loader_block_mapping(loader_store* store, void* va, T& loader_bl
                          version >= _WIN32_WINNT_WIN7 || (version == _WIN32_WINNT_VISTA && build >= 6002));
     loader_block.ArcDiskInformation = (ARC_DISK_INFORMATION*)fix_address_mapping(loader_block.ArcDiskInformation, store, va);
 
-    if (loader_block.ArcBootDeviceName)
+    if (loader_block.ArcBootDeviceName) {
+        bool is_cd = false;
+        for (const char* p = loader_block.ArcBootDeviceName; *p; p++) {
+            if (p[0] == 'c' && p[1] == 'd' && p[2] == 'r' && p[3] == 'o' && p[4] == 'm') {
+                is_cd = true;
+                break;
+            }
+        }
         loader_block.ArcBootDeviceName = (char*)find_virtual_address(loader_block.ArcBootDeviceName, mappings);
+        if (build >= 28000) {
+            store->root_boot_layer.LayerType = is_cd ? 6 : 1; // RAMDISK (bypass Disk-only mount) for CD-ROM, BLOCK_IO for disk
+            *(char**)store->root_boot_layer.Data = loader_block.ArcBootDeviceName;
+        }
+    }
 
     if (loader_block.ArcHalDeviceName)
         loader_block.ArcHalDeviceName = (char*)find_virtual_address(loader_block.ArcHalDeviceName, mappings);
@@ -3371,6 +3441,23 @@ static EFI_STATUS load_fonts(EFI_BOOT_SERVICES* bs, EFI_FILE_HANDLE windir) {
 
 #if defined(_MSC_VER) && defined(__x86_64__)
 void call_startup(void* stack, void* loader_block, void* KiSystemStartup);
+#elif defined(__x86_64__)
+__attribute__((noinline, noreturn))
+static void call_startup(uintptr_t stack, void* loader_block, void* entry) {
+    register uintptr_t r_stack __asm__("rdx") = stack;
+    register void* r_block __asm__("rcx") = loader_block;
+    register void* r_entry __asm__("rax") = entry;
+
+    __asm__ __volatile__ (
+        "mov %0, %%rsp\n\t"
+        "sub $0x20, %%rsp\n\t"
+        "call *%2\n\t"
+        :
+        : "r" (r_stack), "r" (r_block), "r" (r_entry)
+        : "memory"
+    );
+    __builtin_unreachable();
+}
 #endif
 
 static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_HANDLE root, char* options,
@@ -3584,6 +3671,14 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
         }
     }
 
+    if (build >= 28000) {
+        Status = add_image(bs, &images, L"win32k.sys", LoaderSystemCode, L"System32", false, NULL, 0, false);
+        if (EFI_ERROR(Status)) {
+            print_error("add_image", Status);
+            goto end;
+        }
+    }
+
     va = va2;
 
     Status = open_file(windir, &drivers_dir, drivers_dir_path);
@@ -3664,6 +3759,10 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
                 size = ((size / EFI_PAGE_SIZE) + 1) * EFI_PAGE_SIZE;
 
             va = (uint8_t*)va + size;
+            if (build >= 26100) {
+                va = (uint8_t*)va + 0x2000; // Reserve RetpolineReserveSize pages after each boot image
+                va = (void*)(((uintptr_t)va + 0xffff) & ~(uintptr_t)0xffff);
+            }
         }
 
         {
@@ -3706,8 +3805,12 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
                         (s[2] == 'T' || s[2] == 't') && s[3] == '-') {
                         wchar_t newname[MAX_PATH];
 
-                        if (!search_api_set(s, newname, version))
-                            continue;
+                        if (!search_api_set(s, newname, version)) {
+                            if (build >= 28000 && (!wcsicmp(s, L"ext-win-ntos-win32k") || !wcsicmp(s, L"ext-win-ntos-win32k.dll")))
+                                wcsncpy(newname, L"win32k.sys", sizeof(newname) / sizeof(wchar_t));
+                            else
+                                continue;
+                        }
 
                         {
                             char t[255], *p;
@@ -3803,8 +3906,12 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
                 (s[2] == 'T' || s[2] == 't') && s[3] == '-') {
                 wchar_t newname[MAX_PATH];
 
-                if (!search_api_set(s, newname, version))
-                    continue;
+                if (!search_api_set(s, newname, version)) {
+                    if (build >= 28000 && (!wcsicmp(s, L"ext-win-ntos-win32k") || !wcsicmp(s, L"ext-win-ntos-win32k.dll")))
+                        wcsncpy(newname, L"win32k.sys", sizeof(newname) / sizeof(wchar_t));
+                    else
+                        continue;
+                }
 
                 wcsncpy(s, newname, sizeof(s) / sizeof(wchar_t));
             }
@@ -3937,6 +4044,25 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
 
             size = img->img->GetSize(img->img);
 
+            if (build >= 26100 && wcsicmp(img->name, L"mountmgr.sys") == 0) {
+                uint8_t* base = (uint8_t*)(uintptr_t)img->img->GetAddress(img->img);
+                for (uint32_t off = 0; off + 21 <= size; off++) {
+                    if (base[off] == 0x8b && base[off + 1] == 0x48 && base[off + 2] == 0x30 &&
+                        base[off + 3] == 0x89 && base[off + 4] == 0x4f && base[off + 5] == 0x78 &&
+                        base[off + 6] == 0x48 && base[off + 7] == 0x89 && base[off + 8] == 0xc1 &&
+                        base[off + 9] == 0x48 && base[off + 10] == 0xff && base[off + 11] == 0x15 &&
+                        base[off + 16] == 0x0f && base[off + 17] == 0x1f && base[off + 18] == 0x44 &&
+                        base[off + 19] == 0x00 && base[off + 20] == 0x00) {
+                        base[off + 16] = 0x80; // or byte ptr [rdi+79h], 1 (DO_SYSTEM_BOOT_PARTITION)
+                        base[off + 17] = 0x4f;
+                        base[off + 18] = 0x79;
+                        base[off + 19] = 0x01;
+                        base[off + 20] = 0x90; // nop
+                        break;
+                    }
+                }
+            }
+
             pages = size / EFI_PAGE_SIZE;
             if (size % EFI_PAGE_SIZE != 0)
                 pages++;
@@ -3987,6 +4113,18 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
 
     store_va = (loader_store*)va;
     va = (uint8_t*)va + (page_count(sizeof(loader_store)) * EFI_PAGE_SIZE);
+
+    if (build >= 28000) {
+        store->system_hive_entry.DirtyBuffer = ((loader_store*)store_va)->system_hive_bitmap;
+        store->system_hive_entry.UnreconciledBuffer = ((loader_store*)store_va)->system_hive_bitmap;
+        store->root_boot_layer.LayerType = 1; // BOOT_LAYER_BLOCK_IO
+        store->root_boot_layer.Flags = 1;     // IsRootLayer
+        *(void**)&store->extension_win2025.Extra[0x1128 - 0xf20] = &((loader_store*)store_va)->root_boot_layer;
+        store->ci_extension.CodeIntegrityOptions = 0x208; // CI_OPTION_FLIGHTING_ENABLED | CI_OPTION_TESTSIGN
+        store->ci_extension.Flags = 2; // IsWinPE
+        *(void**)((uint8_t*)&store->extension_win2025 + 0xb58) = &((loader_store*)store_va)->ci_extension;
+        *(uint32_t*)((uint8_t*)&store->extension_win2025 + 0xb60) = sizeof(store->ci_extension);
+    }
 
     std::visit([&](auto&& b) {
         Status = generate_images_list(bs, &images, b->LoadOrderListHead, &va, &mappings);
@@ -4116,16 +4254,34 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
 
         memset(idtgdt, 0, IDTGDT_PAGES << EFI_PAGE_SHIFT);
 
-        tss = (KTSS*)((uint8_t*)va + 0x400);
-#ifndef _X86_
-        tssphys = (KTSS*)((uint8_t*)idtgdt + 0x400);
-#endif
+#ifdef __x86_64__
+        if (build >= 26100) {
+            idt_pa = (idt_entry*)idtgdt;
+            idt = (idt_entry*)va;
 
+            tss = (KTSS*)((uint8_t*)va + 0x1000);
+            tssphys = (KTSS*)((uint8_t*)idtgdt + 0x1000);
+
+            initialize_gdt((gdt_entry*)(idtgdt + 0x2fb0), tss, nmitss, dftss, mctss, version, pcrva);
+            gdt = (gdt_entry*)((uint8_t*)va + 0x2fb0);
+        } else {
+            tss = (KTSS*)((uint8_t*)va + 0x400);
+            tssphys = (KTSS*)((uint8_t*)idtgdt + 0x400);
+
+            initialize_gdt((gdt_entry*)idtgdt, tss, nmitss, dftss, mctss, version, pcrva);
+            gdt = (gdt_entry*)va;
+
+            idt_pa = (idt_entry*)(idtgdt + (3 << EFI_PAGE_SHIFT));
+            idt = (idt_entry*)((uint8_t*)va + (3 << EFI_PAGE_SHIFT));
+        }
+#else
+        tss = (KTSS*)((uint8_t*)va + 0x400);
         initialize_gdt((gdt_entry*)idtgdt, tss, nmitss, dftss, mctss, version, pcrva);
         gdt = (gdt_entry*)va;
 
         idt_pa = (idt_entry*)(idtgdt + (3 << EFI_PAGE_SHIFT));
         idt = (idt_entry*)((uint8_t*)va + (3 << EFI_PAGE_SHIFT));
+#endif
 
         initialize_idt(idt_pa);
 
@@ -4394,7 +4550,7 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
 #endif
     }
 
-    print_string("Paging enabled.\n");
+    // print_string("Paging enabled.\n"); // avoid FreeType/HarfBuzz after CR3 switch
 
     set_gdt(gdt);
     set_idt(idt);
@@ -4444,20 +4600,8 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
     // set syscall flag in EFER MSR
     __writemsr(0xc0000080, __readmsr(0xc0000080) | 1);
 
-#ifndef _MSC_VER
-    print_string("Calling KiSystemStartup" ELLIPSIS "\n");
-
-    __asm__ __volatile__ (
-        "mov %0, %%rsp\n\t"
-        "lea %1, %%rcx\n\t"
-        "call *%2\n\t"
-        :
-        : "m" (tss->Rsp0), "m" (store->loader_block), "m" (KiSystemStartup)
-        : "rcx"
-    );
-#else
-    call_startup(tss->Rsp0, &store->loader_block, KiSystemStartup);
-#endif
+    // print_string("Calling KiSystemStartup" ELLIPSIS "\n");
+    call_startup(tss->Rsp0, &store->loader_block, (void*)KiSystemStartup);
 
 #else
     KiSystemStartup(&store->loader_block);

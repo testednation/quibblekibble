@@ -412,13 +412,31 @@ static EFI_STATUS found_block_device(EFI_BOOT_SERVICES* bs, EFI_BLOCK_IO* io, un
     bd->disk_num = disk_num;
     bd->part_num = part_num;
     bd->device_path = device_path;
+    bd->is_cdrom = (io->Media->BlockSize == 2048) || (io->Media->RemovableMedia && bd->arc.Signature == 0);
 
     if (part_num == 0) {
-        // FIXME - if neither MBR nor GPT, what should the values of Signature and CheckSum be? Does it matter?
+        if (bd->is_cdrom) {
+            size_t cd_buf_size = 2048;
+            uint32_t block_size = io->Media->BlockSize ? io->Media->BlockSize : 2048;
+            if (cd_buf_size < block_size)
+                cd_buf_size = block_size;
 
-        if (mbr->Signature == MBR_SIGNATURE) {
+            uint32_t* cd_buf = NULL;
+            Status = bs->AllocatePool(EfiLoaderData, cd_buf_size, (void**)&cd_buf);
+            if (!EFI_ERROR(Status) && cd_buf) {
+                memset(cd_buf, 0, cd_buf_size);
+                Status = io->ReadBlocks(io, io->Media->MediaId, 0x8000 / block_size, cd_buf_size, cd_buf);
+                if (!EFI_ERROR(Status)) {
+                    for (unsigned int i = 0; i < 2048 / sizeof(uint32_t); i++) {
+                        bd->arc.CheckSum += cd_buf[i];
+                    }
+                    bd->arc.CheckSum = ~bd->arc.CheckSum;
+                    bd->arc.CheckSum++;
+                }
+                bs->FreePool(cd_buf);
+            }
+        } else {
             bd->arc.Signature = *(uint32_t*)mbr->UniqueMbrSignature;
-            bd->arc.ValidPartitionTable = true;
 
             for (unsigned int i = 0; i < 512 / sizeof(uint32_t); i++) {
                 bd->arc.CheckSum += ((uint32_t*)mbr)[i];
@@ -426,6 +444,10 @@ static EFI_STATUS found_block_device(EFI_BOOT_SERVICES* bs, EFI_BLOCK_IO* io, un
 
             bd->arc.CheckSum = ~bd->arc.CheckSum;
             bd->arc.CheckSum++;
+        }
+
+        if (mbr->Signature == MBR_SIGNATURE) {
+            bd->arc.ValidPartitionTable = true;
 
             if (mbr->Partition[0].OSIndicator == 0xEE) { // GPT
                 EFI_PARTITION_TABLE_HEADER* gpt;
@@ -578,6 +600,7 @@ EFI_STATUS find_disks(EFI_BOOT_SERVICES* bs, LIST_ENTRY* disk_sig_list, void** v
 
     pa = (void*)(uintptr_t)addr;
 
+    unsigned int cdrom_num = 0;
     le = block_devices.Flink;
     while (le != &block_devices) {
         block_device* bd = _CR(le, block_device, list_entry);
@@ -601,16 +624,30 @@ EFI_STATUS find_disks(EFI_BOOT_SERVICES* bs, LIST_ENTRY* disk_sig_list, void** v
 
                 arc->ArcName = (char*)pa;
 
-                memcpy(pa, arc_prefix, sizeof(arc_prefix) - 1);
-                pa = (uint8_t*)pa + sizeof(arc_prefix) - 1;
+                if (bd->is_cdrom) {
+                    static const char cd_prefix[] = "cdrom(";
+                    memcpy(pa, cd_prefix, sizeof(cd_prefix) - 1);
+                    pa = (uint8_t*)pa + sizeof(cd_prefix) - 1;
 
-                int_to_string((char**)&pa, bd->disk_num);
+                    int_to_string((char**)&pa, cdrom_num++);
 
-                *(char*)pa = ')';
-                pa = (uint8_t*)pa + 1;
+                    *(char*)pa = ')';
+                    pa = (uint8_t*)pa + 1;
 
-                *(char*)pa = 0;
-                pa = (uint8_t*)pa + 1;
+                    *(char*)pa = 0;
+                    pa = (uint8_t*)pa + 1;
+                } else {
+                    memcpy(pa, arc_prefix, sizeof(arc_prefix) - 1);
+                    pa = (uint8_t*)pa + sizeof(arc_prefix) - 1;
+
+                    int_to_string((char**)&pa, bd->disk_num);
+
+                    *(char*)pa = ')';
+                    pa = (uint8_t*)pa + 1;
+
+                    *(char*)pa = 0;
+                    pa = (uint8_t*)pa + 1;
+                }
 
                 InsertTailList(disk_sig_list, &arc->ListEntry);
             } else {
@@ -621,16 +658,30 @@ EFI_STATUS find_disks(EFI_BOOT_SERVICES* bs, LIST_ENTRY* disk_sig_list, void** v
 
                 arc->ArcName = (char*)pa;
 
-                memcpy(pa, arc_prefix, sizeof(arc_prefix) - 1);
-                pa = (uint8_t*)pa + sizeof(arc_prefix) - 1;
+                if (bd->is_cdrom) {
+                    static const char cd_prefix[] = "cdrom(";
+                    memcpy(pa, cd_prefix, sizeof(cd_prefix) - 1);
+                    pa = (uint8_t*)pa + sizeof(cd_prefix) - 1;
 
-                int_to_string((char**)&pa, bd->disk_num);
+                    int_to_string((char**)&pa, cdrom_num++);
 
-                *(char*)pa = ')';
-                pa = (uint8_t*)pa + 1;
+                    *(char*)pa = ')';
+                    pa = (uint8_t*)pa + 1;
 
-                *(char*)pa = 0;
-                pa = (uint8_t*)pa + 1;
+                    *(char*)pa = 0;
+                    pa = (uint8_t*)pa + 1;
+                } else {
+                    memcpy(pa, arc_prefix, sizeof(arc_prefix) - 1);
+                    pa = (uint8_t*)pa + sizeof(arc_prefix) - 1;
+
+                    int_to_string((char**)&pa, bd->disk_num);
+
+                    *(char*)pa = ')';
+                    pa = (uint8_t*)pa + 1;
+
+                    *(char*)pa = 0;
+                    pa = (uint8_t*)pa + 1;
+                }
 
                 InsertTailList(disk_sig_list, &arc->ListEntry);
             }

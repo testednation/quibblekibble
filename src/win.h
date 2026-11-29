@@ -3735,6 +3735,14 @@ static_assert(offsetof(LOADER_PARAMETER_EXTENSION_WIN11_22H2, CimfsInformation.C
 static_assert(offsetof(LOADER_PARAMETER_EXTENSION_WIN11_22H2, CimfsInformation.CimFilesCount) == 0xf00, "LOADER_PARAMETER_EXTENSION_WIN11_22H2 CimfsInformation.CimFilesCount");
 static_assert(offsetof(LOADER_PARAMETER_EXTENSION_WIN11_22H2, HalSoftRebootDatabase) == 0xf08, "LOADER_PARAMETER_EXTENSION_WIN11_22H2 HalSoftRebootDatabase");
 static_assert(offsetof(LOADER_PARAMETER_EXTENSION_WIN11_22H2, PerformanceDataFrequency) == 0xf18, "LOADER_PARAMETER_EXTENSION_WIN11_22H2 PerformanceDataFrequency");
+
+#pragma pack(push, 1)
+typedef struct _LOADER_PARAMETER_EXTENSION_WIN2025 : LOADER_PARAMETER_EXTENSION_WIN11_22H2 {
+    uint8_t Extra[0x1150 - 0xf20];
+} LOADER_PARAMETER_EXTENSION_WIN2025;
+#pragma pack(pop)
+
+static_assert(sizeof(LOADER_PARAMETER_EXTENSION_WIN2025) == 0x1150, "LOADER_PARAMETER_EXTENSION_WIN2025 has incorrect size.");
 #endif
 
 typedef struct {
@@ -4584,6 +4592,7 @@ typedef enum {
 
 typedef struct {
     LIST_ENTRY ListEntry;
+    uintptr_t NodeParent; // Win11 24H2 / Server 2025: 24-byte union { LIST_ENTRY; RTL_BALANCED_NODE; }
     TYPE_OF_MEMORY MemoryType;
     uintptr_t BasePage;
     uintptr_t PageCount;
@@ -4662,6 +4671,7 @@ typedef struct {
     uint32_t unk12;
     uint32_t unk13;
     uint32_t unk14; // bool ShouldCallDllInitialize?
+    uint8_t unk15[0x58]; // Windows 11 / Server 2025 extended loader entry fields (+0x118/+0x11c)
 } KLDR_DATA_TABLE_ENTRY;
 
 typedef struct {

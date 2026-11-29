@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.14)
 
-project(quibble VERSION 20230328)
+project(quibble VERSION 2026.1.0)
+set(QUIBBLE_VERSION_STRING "2026_v1.0")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

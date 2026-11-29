@@ -89,6 +89,7 @@ typedef struct {
     unsigned int part_num;
     EFI_DEVICE_PATH_PROTOCOL* device_path;
     ARC_DISK_SIGNATURE arc;
+    bool is_cdrom;
 } block_device;
 
 typedef struct _command_line command_line;
