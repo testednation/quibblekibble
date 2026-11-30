@@ -1,19 +1,23 @@
 # QuibbleKibble (QuibbleKeeper) — `2026_v1.0`
 
-**QuibbleKibble** (`2026_v1.0`) is an open-source UEFI bootloader and kernel loader for modern Microsoft Windows operating systems. Building upon Mark Harmstone's original Quibble project, QuibbleKibble extends support to **Windows 11 (22H2 / 23H2 / 24H2)** and **Windows Server 2025 (Insider Preview Build 29706.1000)**, adds an open-source **UDF 1.02 filesystem driver** (`udf.efi`), resolves critical legacy ISA DMA emulation triple-faults in hypervisors like VMware Workstation, and boots Windows **unattended all the way to the graphical desktop** directly from flat optical media (ISO / UDF) and alternative filesystems.
+**QuibbleKibble** (`2026_v1.0`) is an open-source UEFI bootloader and kernel loader for modern Microsoft Windows operating systems. Building upon Mark Harmstone's original Quibble project, QuibbleKibble extends support to **Windows 11 (22H2 / 23H2 / 24H2)** and **Windows Server 2025 (Insider Preview Build 29706.1000)**, adds open-source **UDF 1.02 (`udf.efi`)** and **ReFS 3.x / 3.14 (`refs.efi`)** UEFI filesystem drivers, resolves critical legacy ISA DMA emulation triple-faults in hypervisors like VMware Workstation, and boots Windows **unattended all the way to the graphical desktop** directly from flat optical media (ISO / UDF) and GPT ReFS disks.
 
 ---
 
 ## What's New in `2026_v1.0`
 
+- **ReFS 3.x (3.4–3.14) Direct Boot Support (`refs.efi`)**:
+  - New read-only UEFI filesystem driver (`refs/src/refs.cpp`) implementing `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` and `EFI_QUIBBLE_PROTOCOL` (`"refs"`).
+  - Parses ReFS 3.x VBR, Superblock (`SUPB`), Checkpoint (`CHKP`, highest virtual clock), Container Table (`Table[7]`), Object Table (`Table[0]`, multi-level `MSB+` B+ trees), directory B+ trees (`0x10030` / `0x20030`), and both resident (`0x80000001`) and non-resident (`0x80000002`, compact 24-byte extent rows) `$DATA` streams.
+  - Verified booting Windows Server 2025 Build `29706.1000` unattended from a `< 1 GB` GPT ReFS 3.14 VHDX/VMDK all the way to the `ExplorerExtended` graphical desktop in VMware Workstation.
 - **Full End-to-End Boot to Graphical Desktop (Windows Server 2025 Build 29706)**:
-  - Boots unattended from `quibble.efi` on a flat UDF 1.02 ISO through `KiSystemStartup`, Phase 1/2 initialization, `smss.exe`, `csrss.exe`, `wininit.exe`, `winlogon.exe`, and `winpeshl.exe` directly into the graphical desktop (`ExplorerExtended`) in under 55 seconds on VMware Workstation.
+  - Boots unattended from `quibble.efi` on both a flat UDF 1.02 ISO and a GPT ReFS 3.14 disk through `KiSystemStartup`, Phase 1/2 initialization, `smss.exe`, `csrss.exe`, `wininit.exe`, `winlogon.exe`, and `winpeshl.exe` directly into the graphical desktop (`ExplorerExtended`) on VMware Workstation.
 - **Boot Layer Mounting (`IoMountBootLayer`)**:
   - Populates `_BOOT_LAYER` with `LayerType = 6` (`BOOT_LAYER_RAMDISK`) for CD-ROM/UDF boot paths and `LayerType = 1` (`BOOT_LAYER_BLOCK_IO`) for disk boot paths, fixing `INACCESSIBLE_BOOT_DEVICE (0x7B, 0xC00000BB)`.
 - **ARC CD-ROM Checksum (`IopCreateArcNamesCd`)**:
   - Computes `ARC_DISK_SIGNATURE.CheckSum` over 2048 bytes at offset `0x8000` (LBA 16) using two's-complement negation (`~sum + 1`) for optical media, fixing `INACCESSIBLE_BOOT_DEVICE (0x7B, 0xC0000034)` on `\ArcName\cdrom(0)`.
 - **`mountmgr.sys` Boot Drive Letter Assignment Fix**:
-  - Resolves an infinite deadlock in `nt!IopStoreBootDriveLetter` on Build `26100+` flat CD-ROM/UDF boots (where `cdrom.sys` registers `MOUNTDEV_MOUNTED_DEVICE_GUID` before `IopMarkBootPartition` sets `DO_SYSTEM_BOOT_PARTITION`) via a targeted 5-byte in-memory patch in `MountMgrMountedDeviceArrival`.
+  - Resolves an infinite deadlock in `nt!IopStoreBootDriveLetter` on Build `26100+` flat CD-ROM/UDF boots (where `cdrom.sys` registers `MOUNTDEV_MOUNTED_DEVICE_GUID` before `IopMarkBootPartition` sets `DO_SYSTEM_BOOT_PARTITION`) via a targeted 5-byte in-memory patch in `MountMgrMountedDeviceArrival`, scoped specifically to `cdrom` ARC paths so GPT disk boots (NTFS / ReFS) are unaffected.
 - **Code Integrity & Insider Flight-Signing (`_LOADER_PARAMETER_CI_EXTENSION`)**:
   - Populates `Extension->CodeIntegrityData` (`+0xb58`, size `0x90`) with `CodeIntegrityOptions = 0x208` (`CI_OPTION_FLIGHTING_ENABLED | CI_OPTION_TESTSIGN`) and `Flags = 2` (`IsWinPE`), preventing `PROCESS1_INITIALIZATION_FAILED (0x6B, 0xC0000428)` on Insider Preview / flight-signed system DLLs.
 - **Build `28000+` `win32k.sys` Preload & API-Set Binding**:
@@ -49,6 +53,8 @@
     - `PrmFirmwareModuleList`
     - `HotPatchList`
     - `ApiSetSchemaExtensions`
+- **ReFS 3.x Filesystem EFI Driver (`refs.efi`)**:
+  - Read-only ReFS 3.4–3.14 UEFI filesystem driver supporting GPT disk boots (`multi(0)disk(0)rdisk(0)partition(2)\Windows`) with Windows `ReFS.sys` / `ReFSv1.sys` set to `Start = 0` in `SYSTEM`.
 - **UDF 1.02 Filesystem EFI Driver (`udf.efi`)**:
   - Standards-compliant ISO 13346 / ECMA-167 UDF 1.02 filesystem driver written for UEFI.
   - Enables direct optical media booting using ARC device paths formatted as:
@@ -69,12 +75,12 @@ Firmware (UEFI 64-bit)
    │
    ▼
 \EFI\BOOT\BOOTX64.EFI (QuibbleKibble Bootloader)
-   ├── Loads EFI Drivers: \EFI\BOOT\drivers\udf.efi, ntfs.efi, btrfs.efi
+   ├── Loads EFI Drivers: \EFI\BOOT\drivers\refs.efi, udf.efi, ntfs.efi, btrfs.efi
    ├── Reads \EFI\BOOT\freeldr.ini
-   ├── Resolves ARC SystemPath: udf(...) or multi(0)disk(0)rdisk(0)partition(1)
+   ├── Resolves ARC SystemPath: multi(0)disk(0)rdisk(0)partition(2) or udf(...)
    ├── Loads NTOSKRNL.EXE, HAL.DLL, and API Set Schema
    ├── Loads & parses SYSTEM hive (HardwareConfig, Services)
-   ├── Loads all boot-start drivers (Classpnp, StorAHCI, CDROM, UDFS, etc.)
+   ├── Loads all boot-start drivers (Classpnp, StorAHCI, ReFS/ReFSv1, CDROM, UDFS, etc.)
    ├── Populates LOADER_PARAMETER_BLOCK_WIN11 & EXTENSION_WIN11_22H2
    ├── Applies Virtual Address Translation & Enables Paging
    │
@@ -110,6 +116,9 @@ quibblekibble/
 │   ├── apiset.cpp          # Windows API Set schema resolution
 │   ├── print.cpp           # Graphical text & console rendering
 │   └── hw.cpp              # ACPI, disk, and hardware probing
+├── refs/                   # ReFS 3.x (3.4–3.14) filesystem driver source
+│   ├── src/                # Driver entry point, B+ tree & extent reader
+│   └── CMakeLists.txt      # Build configuration for refs.efi
 ├── udf/                    # UDF 1.02 filesystem driver source
 │   ├── src/                # Driver entry point, file handles, volume descriptors
 │   └── CMakeLists.txt      # Build configuration for udf.efi
@@ -151,13 +160,20 @@ cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../clang-amd64.cmake -DCMAKE_BUILD_TYPE=Re
 ninja quibble.efi
 ```
 
-### Step 2: Compile the UDF Driver
+### Step 2: Compile the UDF & ReFS Drivers
 
 ```bash
+# UDF 1.02 driver
 cd udf
 mkdir build && cd build
 cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../../clang-amd64.cmake -DCMAKE_BUILD_TYPE=Release ..
 ninja udf.efi
+
+# ReFS 3.x (3.4-3.14) driver
+cd ../../refs
+mkdir build && cd build
+cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../../clang-amd64.cmake -DCMAKE_BUILD_TYPE=Release ..
+ninja refs.efi
 ```
 
 ---
@@ -182,7 +198,13 @@ Options=/NOEXECUTE=OPTIN /MININT /SOS DISABLE_INTEGRITY_CHECKS TESTSIGNING FLIGH
 [Windows 29706 Debug]
 SystemPath=udf(08000130000000020000000055444700)\Windows
 Options=/NOEXECUTE=OPTIN /MININT /SOS DISABLE_INTEGRITY_CHECKS TESTSIGNING FLIGHTSIGNING /DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /BREAK
+
+[Windows 29706 ReFS]
+SystemPath=multi(0)disk(0)rdisk(0)partition(2)\Windows
+Options=/NOEXECUTE=OPTIN /MININT /SOS DISABLE_INTEGRITY_CHECKS TESTSIGNING FLIGHTSIGNING
 ```
+
+For GPT ReFS boot partitions, place `refs.efi` at `\EFI\BOOT\drivers\refs.efi` on the FAT32 ESP (partition 1), and set `Start = 0` on `ControlSet001\Services\ReFS` and `ControlSet001\Services\ReFSv1` in the target `Windows\System32\config\SYSTEM` hive.
 
 ---
 
