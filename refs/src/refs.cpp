@@ -500,6 +500,69 @@ static uint64_t quick_file_size(const uint8_t* rec, uint32_t rec_len) {
     return 0;
 }
 
+/* ---------- Hard-linked file record loader (id_hi != 0 -> Table[0] (0, id_lo) -> key 0x80000040 + id_hi) ---------- */
+
+static bool find_hardlink_rec_node(volume& vol, const uint64_t vcns[4], uint64_t file_id_hi, uint64_t file_id_lo,
+                                   uint8_t*& out_rec, uint32_t& out_len, int depth) {
+    if (depth > 8) return false;
+    auto* pg = (uint8_t*)efi_alloc(vol.page_size);
+    if (!pg) return false;
+
+    if (EFI_ERROR(read_page4_virt(vol, vcns, pg)) || memcmp(pg, "MSB+", 4) != 0) {
+        efi_free(pg);
+        return false;
+    }
+
+    uint32_t nh = 0x50 + rd32(pg + 0x50);
+    if (nh + 0x20 > vol.page_size) { efi_free(pg); return false; }
+
+    uint8_t height = pg[nh + 0x0c];
+    uint32_t row_off_start = nh + rd32(pg + nh + 0x10);
+    uint32_t row_count = rd32(pg + nh + 0x14);
+
+    for (uint32_t i = 0; i < row_count; i++) {
+        if (row_off_start + (i + 1) * 4 > vol.page_size) break;
+        uint32_t r_off = nh + (rd32(pg + row_off_start + i * 4) & 0xffff);
+        if (r_off + 16 > vol.page_size) continue;
+        uint16_t k_off = rd16(pg + r_off + 4), k_len = rd16(pg + r_off + 6);
+        uint16_t r_flags = rd16(pg + r_off + 8);
+        uint16_t v_off = rd16(pg + r_off + 10), v_len = rd16(pg + r_off + 12);
+        if (r_flags & 4) continue;
+        if (r_off + k_off + k_len > vol.page_size || r_off + v_off + v_len > vol.page_size) continue;
+
+        const uint8_t* key = pg + r_off + k_off;
+        const uint8_t* val = pg + r_off + v_off;
+
+        if (height > 0) {
+            if (v_len >= 32) {
+                uint64_t child[4] = { rd64(val), rd64(val + 8), rd64(val + 16), rd64(val + 24) };
+                if (find_hardlink_rec_node(vol, child, file_id_hi, file_id_lo, out_rec, out_len, depth + 1)) {
+                    efi_free(pg);
+                    return true;
+                }
+            }
+        } else if (k_len >= 16 && rd32(key) == 0x80000040 && rd64(key + 8) == file_id_hi && v_len > 0) {
+            if (k_len >= 24 && rd64(key + 16) != file_id_lo) continue;
+            out_rec = (uint8_t*)efi_alloc(v_len);
+            if (out_rec) {
+                memcpy(out_rec, val, v_len);
+                out_len = v_len;
+                efi_free(pg);
+                return true;
+            }
+        }
+    }
+    efi_free(pg);
+    return false;
+}
+
+static bool load_hardlink_file_record(volume& vol, uint64_t file_id_hi, uint64_t obj_lo, uint8_t*& out_rec, uint32_t& out_len) {
+    uint64_t hl_vcns[4];
+    if (!find_object_node(vol, vol.obj_table_vcns, 0, obj_lo, hl_vcns, 0))
+        return false;
+    return find_hardlink_rec_node(vol, hl_vcns, file_id_hi, obj_lo, out_rec, out_len, 0);
+}
+
 /* ---------- Directory lookup & listing ---------- */
 
 struct lookup_result {
@@ -553,16 +616,26 @@ static void lookup_dir_node(volume& vol, const uint64_t vcns[4], const char16_t*
                 if (k0 == 0x20030 || k0 == 0x10030) {
                     if (weq_ci(name, nlen, key + 4, k_len - 4)) {
                         res.found = true;
-                        res.is_dir = (k0 == 0x20030);
-                        if (res.is_dir && v_len >= 16) {
+                        if (k0 == 0x20030 && v_len >= 16) {
                             res.sub_id_hi = rd64(val);
                             res.sub_id_lo = rd64(val + 8);
-                        } else if (!res.is_dir && v_len > 0) {
+                            if (res.sub_id_hi != 0) {
+                                /* Hard-linked file record stored in Table[0] under (0, sub_id_lo) with key 0x80000040 + sub_id_hi */
+                                res.is_dir = false;
+                                if (!load_hardlink_file_record(vol, res.sub_id_hi, res.sub_id_lo, res.file_rec, res.file_rec_len))
+                                    res.found = false;
+                            } else {
+                                res.is_dir = true;
+                            }
+                        } else if (k0 == 0x10030 && v_len > 0) {
+                            res.is_dir = false;
                             res.file_rec = (uint8_t*)efi_alloc(v_len);
                             if (res.file_rec) {
                                 memcpy(res.file_rec, val, v_len);
                                 res.file_rec_len = v_len;
                             }
+                        } else {
+                            res.found = false;
                         }
                     }
                 }

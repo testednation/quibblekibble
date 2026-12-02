@@ -1,10 +1,19 @@
-# QuibbleKibble (QuibbleKeeper) — `2026_v1.1`
+# QuibbleKibble (QuibbleKeeper) — `2026_v1.2`
 
-**QuibbleKibble** (`2026_v1.1`) is an open-source UEFI bootloader and kernel loader for modern Microsoft Windows operating systems. Building upon Mark Harmstone's original Quibble project, QuibbleKibble extends support to **Windows 11 (22H2 / 23H2 / 24H2)** and **Windows Server 2025 (Insider Preview Build 29706.1000)**, adds open-source **UDF 1.02 (`udf.efi`)** and **ReFS 3.x / 3.14 (`refs.efi`)** UEFI filesystem drivers, resolves critical legacy ISA DMA emulation triple-faults in hypervisors like VMware Workstation, and boots Windows **unattended all the way to the graphical desktop** directly from flat optical media (ISO / UDF) and GPT ReFS disks.
+**QuibbleKibble** (`2026_v1.2`) is an open-source UEFI bootloader and kernel loader for modern Microsoft Windows operating systems. Building upon Mark Harmstone's original Quibble project, QuibbleKibble extends support to **Windows 11 (22H2 / 23H2 / 24H2)** and **Windows Server 2025 (Insider Preview Build 29706.1000)**, adds open-source **UDF 1.02 (`udf.efi`)** and **ReFS 3.x / 3.14 (`refs.efi`)** UEFI filesystem drivers, resolves critical legacy ISA DMA emulation triple-faults in hypervisors like VMware Workstation, and boots Windows **unattended all the way to the graphical desktop** directly from flat optical media (ISO / UDF) and GPT ReFS disks.
 
 ---
 
-## What's New in `2026_v1.1`
+## What's New in `2026_v1.2`
+
+- **ReFS 3.x Hard-Link Support (`refs.efi`)**:
+  - Added full resolution of ReFS 3.x hard-linked files (used extensively by `dism /Apply-Image` and WinSxS in `Winre.wim` / full Windows images, e.g. `ntoskrnl.exe`, `c_1252.nls`) in `refs/src/refs.cpp` (`find_hardlink_rec_node` / `load_hardlink_file_record`).
+  - Resolves `k0 == 0x20030` directory entries with non-zero `sub_id_hi` by looking up `Table[0]` object `(0, sub_id_lo)` and locating the `0x80000040` attribute B+ tree record matching `(sub_id_hi, sub_id_lo)`.
+  - Verified booting a `dism /Apply-Image`-applied Windows Server 2025 Build `29706.1000` `Winre.wim` (`PECMD` -> `ExplorerExtended`) unattended from ReFS 3.14 to the graphical desktop in VMware Workstation.
+- **Updated Prebuilt Binaries (`bin/`)**:
+  - Updated `bin/quibble.efi` (`2026_v1.2`) and `bin/refs.efi` (with ReFS 3.x hard-link support).
+
+### Highlights from `2026_v1.1`
 
 - **ReFS 3.x (3.4–3.14) Direct Boot Support (`refs.efi`)**:
   - New read-only UEFI filesystem driver (`refs/src/refs.cpp`) implementing `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` and `EFI_QUIBBLE_PROTOCOL` (`"refs"`).
