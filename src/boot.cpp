@@ -4044,7 +4044,7 @@ static EFI_STATUS boot(EFI_HANDLE image_handle, EFI_BOOT_SERVICES* bs, EFI_FILE_
 
             size = img->img->GetSize(img->img);
 
-            if (build >= 26100 && arc_name && strstr(arc_name, "cdrom") && wcsicmp(img->name, L"mountmgr.sys") == 0) {
+            if (build >= 26100 && arc_name && (strstr(arc_name, "cdrom") || strstr(arc_name, "udf(")) && wcsicmp(img->name, L"mountmgr.sys") == 0) {
                 uint8_t* base = (uint8_t*)(uintptr_t)img->img->GetAddress(img->img);
                 for (uint32_t off = 0; off + 21 <= size; off++) {
                     if (base[off] == 0x8b && base[off + 1] == 0x48 && base[off + 2] == 0x30 &&

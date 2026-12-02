@@ -1,15 +1,21 @@
-# QuibbleKibble (QuibbleKeeper) — `2026_v1.0`
+# QuibbleKibble (QuibbleKeeper) — `2026_v1.1`
 
-**QuibbleKibble** (`2026_v1.0`) is an open-source UEFI bootloader and kernel loader for modern Microsoft Windows operating systems. Building upon Mark Harmstone's original Quibble project, QuibbleKibble extends support to **Windows 11 (22H2 / 23H2 / 24H2)** and **Windows Server 2025 (Insider Preview Build 29706.1000)**, adds open-source **UDF 1.02 (`udf.efi`)** and **ReFS 3.x / 3.14 (`refs.efi`)** UEFI filesystem drivers, resolves critical legacy ISA DMA emulation triple-faults in hypervisors like VMware Workstation, and boots Windows **unattended all the way to the graphical desktop** directly from flat optical media (ISO / UDF) and GPT ReFS disks.
+**QuibbleKibble** (`2026_v1.1`) is an open-source UEFI bootloader and kernel loader for modern Microsoft Windows operating systems. Building upon Mark Harmstone's original Quibble project, QuibbleKibble extends support to **Windows 11 (22H2 / 23H2 / 24H2)** and **Windows Server 2025 (Insider Preview Build 29706.1000)**, adds open-source **UDF 1.02 (`udf.efi`)** and **ReFS 3.x / 3.14 (`refs.efi`)** UEFI filesystem drivers, resolves critical legacy ISA DMA emulation triple-faults in hypervisors like VMware Workstation, and boots Windows **unattended all the way to the graphical desktop** directly from flat optical media (ISO / UDF) and GPT ReFS disks.
 
 ---
 
-## What's New in `2026_v1.0`
+## What's New in `2026_v1.1`
 
 - **ReFS 3.x (3.4–3.14) Direct Boot Support (`refs.efi`)**:
   - New read-only UEFI filesystem driver (`refs/src/refs.cpp`) implementing `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` and `EFI_QUIBBLE_PROTOCOL` (`"refs"`).
   - Parses ReFS 3.x VBR, Superblock (`SUPB`), Checkpoint (`CHKP`, highest virtual clock), Container Table (`Table[7]`), Object Table (`Table[0]`, multi-level `MSB+` B+ trees), directory B+ trees (`0x10030` / `0x20030`), and both resident (`0x80000001`) and non-resident (`0x80000002`, compact 24-byte extent rows) `$DATA` streams.
   - Verified booting Windows Server 2025 Build `29706.1000` unattended from a `< 1 GB` GPT ReFS 3.14 VHDX/VMDK all the way to the `ExplorerExtended` graphical desktop in VMware Workstation.
+- **Unified `mountmgr.sys` Boot Drive Letter Scoping (`cdrom` + `udf(`)**:
+  - Scoped the Build `26100+` `mountmgr.sys` `DO_SYSTEM_BOOT_PARTITION` patch in `src/boot.cpp` to `cdrom` and `udf(` ARC paths so flat optical media ISOs (including WinRE `PECMD` -> `ExplorerExtended`) boot cleanly without affecting GPT disk (`multi(...)`) boots on ReFS or NTFS.
+- **Prebuilt Bootloader & Drivers (`bin/`)**:
+  - Includes prebuilt `bin/quibble.efi` (`2026_v1.1`), `bin/refs.efi`, and `bin/udf.efi`.
+
+### Highlights from `2026_v1.0`
 - **Full End-to-End Boot to Graphical Desktop (Windows Server 2025 Build 29706)**:
   - Boots unattended from `quibble.efi` on both a flat UDF 1.02 ISO and a GPT ReFS 3.14 disk through `KiSystemStartup`, Phase 1/2 initialization, `smss.exe`, `csrss.exe`, `wininit.exe`, `winlogon.exe`, and `winpeshl.exe` directly into the graphical desktop (`ExplorerExtended`) on VMware Workstation.
 - **Boot Layer Mounting (`IoMountBootLayer`)**:
